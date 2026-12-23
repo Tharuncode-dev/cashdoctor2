@@ -1,0 +1,16 @@
+{
+  "name": "CashDoctor - Smart Personal Expense Tracker",
+  "short_name": "CashDoctor",
+  "description": "Occupation-tailored personal finance, cash & online tracking, budgets, goals, and AI money insights.",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "64x64 32x32 24x24 16x16",
+      "type": "image/x-icon"
+    }
+  ]
+}
