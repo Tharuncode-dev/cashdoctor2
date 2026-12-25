@@ -36,6 +36,34 @@ const OCC_ICONS: Record<OccupationId, React.ComponentType<{ className?: string }
   family: Home,
 };
 
+function formatSignUpError(message?: string, code?: string): string {
+  const lower = (message || "").toLowerCase();
+  const c = (code || "").toLowerCase();
+  if (
+    c === "user_already_exists" ||
+    lower.includes("already registered") ||
+    lower.includes("already exists")
+  ) {
+    return "An account with this email already exists. Please sign in instead.";
+  }
+  if (lower.includes("rate limit") || lower.includes("only request this after")) {
+    return "Too many verification requests. Please wait a minute before trying again.";
+  }
+  return message || "Registration failed.";
+}
+
+function formatOtpError(message?: string, code?: string): string {
+  const lower = (message || "").toLowerCase();
+  const c = (code || "").toLowerCase();
+  if (c === "otp_expired" || lower.includes("expired")) {
+    return "Your 6-digit verification code has expired. Click 'Resend OTP' below to get a new code.";
+  }
+  if (lower.includes("invalid") || lower.includes("token")) {
+    return "Invalid 6-digit verification code. Please double-check your email and try again.";
+  }
+  return message || "Invalid or expired verification code.";
+}
+
 function RegisterForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -63,6 +91,35 @@ function RegisterForm() {
     const timer = window.setTimeout(() => setResendCooldown((c) => c - 1), 1000);
     return () => window.clearTimeout(timer);
   }, [resendCooldown]);
+
+  // If user clicks confirmation link in another tab/browser while on OTP screen, auto-complete sign-in
+  useEffect(() => {
+    if (step !== "otp") return;
+    const supabase = createClient();
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if ((event === "SIGNED_IN" || event === "USER_UPDATED") && session?.user) {
+        void (async () => {
+          try {
+            await fetch("/api/auth/sync-user", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                name: name.trim(),
+                occupation,
+                currency,
+              }),
+            });
+            router.push("/dashboard");
+          } catch {
+            // User can still sign in manually
+          }
+        })();
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, [step, name, occupation, currency, router]);
 
   async function syncCashDoctorAccount(trimmedName: string) {
     const syncRes = await fetch("/api/auth/sync-user", {
@@ -118,11 +175,20 @@ function RegisterForm() {
         occupation,
       });
 
+      const origin =
+        (typeof window !== "undefined" ? window.location.origin : "") ||
+        process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+        "";
+      const emailRedirectTo = origin
+        ? `${origin.replace(/\/$/, "")}/auth/callback?next=/dashboard`
+        : undefined;
+
       const supabase = createClient();
       const { data, error: signUpError } = await supabase.auth.signUp({
         email: normalizedEmail,
         password,
         options: {
+          emailRedirectTo,
           data: {
             name: trimmedName,
             occupation,
@@ -137,7 +203,7 @@ function RegisterForm() {
           code: signUpError.code,
           message: signUpError.message,
         });
-        setError(signUpError.message || "Registration failed.");
+        setError(formatSignUpError(signUpError.message, signUpError.code));
         return;
       }
 
@@ -155,7 +221,9 @@ function RegisterForm() {
 
       setOtpCode("");
       setResendCooldown(30);
-      setInfoMessage(`We sent a 6-digit verification code to ${normalizedEmail}.`);
+      setInfoMessage(
+        `We sent a verification email to ${normalizedEmail}. Enter the 6-digit OTP code below (or click the confirmation link inside the email).`
+      );
       setStep("otp");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Network error while creating account.");
@@ -197,7 +265,7 @@ function RegisterForm() {
           code: verifyError?.code,
           message: verifyError?.message,
         });
-        setError(verifyError?.message || "Invalid or expired 6-digit OTP code.");
+        setError(formatOtpError(verifyError?.message, verifyError?.code));
         return;
       }
 
@@ -223,10 +291,19 @@ function RegisterForm() {
         type: "signup",
       });
 
+      const origin =
+        (typeof window !== "undefined" ? window.location.origin : "") ||
+        process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+        "";
+      const emailRedirectTo = origin
+        ? `${origin.replace(/\/$/, "")}/auth/callback?next=/dashboard`
+        : undefined;
+
       const supabase = createClient();
       const { error: resendError } = await supabase.auth.resend({
         type: "signup",
         email: normalizedEmail,
+        options: emailRedirectTo ? { emailRedirectTo } : undefined,
       });
 
       if (resendError) {
@@ -235,7 +312,7 @@ function RegisterForm() {
           code: resendError.code,
           message: resendError.message,
         });
-        setError(resendError.message || "Could not resend verification code.");
+        setError(formatSignUpError(resendError.message, resendError.code));
         return;
       }
 

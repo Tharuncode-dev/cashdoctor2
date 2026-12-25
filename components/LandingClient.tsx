@@ -22,6 +22,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { OCCUPATION_CONFIGS } from "@/lib/occupations";
+import { createClient } from "@/db/utils/supabase/client";
 import type { OccupationId } from "@/lib/types";
 
 const OCC_ICONS: Record<OccupationId, React.ComponentType<{ className?: string }>> = {
@@ -73,13 +74,55 @@ export default function LandingClient() {
   const [loggedInName, setLoggedInName] = useState<string | null>(null);
 
   useEffect(() => {
+    // Handle Supabase confirmation / recovery redirects if Site URL (/) was used as fallback
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const code = sp.get("code");
+      const tokenHash = sp.get("token_hash");
+      const type = sp.get("type");
+      if (code || (tokenHash && type)) {
+        const nextDest = type === "recovery" ? "/reset-password" : "/dashboard";
+        if (!sp.get("next")) sp.set("next", nextDest);
+        window.location.replace(`/auth/callback?${sp.toString()}`);
+        return;
+      }
+
+      if (window.location.hash.includes("access_token=")) {
+        const hp = new URLSearchParams(window.location.hash.slice(1));
+        if (hp.get("type") === "recovery") {
+          window.location.replace(`/reset-password${window.location.hash}`);
+          return;
+        }
+        const accessToken = hp.get("access_token");
+        const refreshToken = hp.get("refresh_token");
+        if (accessToken && refreshToken) {
+          void (async () => {
+            try {
+              const supabase = createClient();
+              await supabase.auth.setSession({
+                access_token: accessToken,
+                refresh_token: refreshToken,
+              });
+              const res = await fetch("/api/auth/sync-user", { method: "POST" });
+              if (res.ok) {
+                router.push("/dashboard");
+              }
+            } catch {
+              // Ignore and allow normal landing page
+            }
+          })();
+          return;
+        }
+      }
+    }
+
     fetch("/api/bootstrap")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.user?.name) setLoggedInName(data.user.name);
       })
       .catch(() => {});
-  }, []);
+  }, [router]);
 
   async function launchDemo(occ: OccupationId) {
     setDemoLoading(occ);
