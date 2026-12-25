@@ -1,65 +1,91 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, KeyRound, Mail, Wallet } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Mail, RefreshCw, Wallet } from "lucide-react";
+import { createClient } from "@/db/utils/supabase/client";
+
+function formatResetError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes("rate limit") || lower.includes("only request this after")) {
+    return "Too many reset requests. Please wait a minute before requesting another email.";
+  }
+  if (lower.includes("redirect")) {
+    return "Reset redirect URL is not allowed in Supabase Auth settings. Add this site's /auth/callback URL to Supabase Redirect URLs.";
+  }
+  if (lower.includes("invalid email")) {
+    return "Please enter a valid email address.";
+  }
+  return message || "Unable to send password-reset email. Please try again.";
+}
 
 export default function ForgotPasswordPage() {
-  const [step, setStep] = useState<"request" | "reset" | "done">("request");
+  const [step, setStep] = useState<"request" | "sent">("request");
   const [email, setEmail] = useState("");
-  const [code, setCode] = useState("");
-  const [newPassword, setNewPassword] = useState("");
+  const [cooldown, setCooldown] = useState(0);
   const [message, setMessage] = useState("");
-  const [devCode, setDevCode] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  async function handleRequest(e: React.FormEvent) {
-    e.preventDefault();
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldown]);
+
+  async function sendResetEmail() {
     setError("");
+    setMessage("");
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError("Please enter a valid registered email address.");
+      return;
+    }
+
+    if (
+      !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+    ) {
+      setError(
+        "Supabase configuration is missing (NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)."
+      );
+      return;
+    }
+
     setLoading(true);
     try {
-      const res = await fetch("/api/auth/forgot-password", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+      const origin =
+        (typeof window !== "undefined" ? window.location.origin : "") ||
+        process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+        "";
+      const redirectTo = `${origin.replace(/\/$/, "")}/auth/callback?next=/reset-password`;
+
+      const supabase = createClient();
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+        redirectTo,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "Unable to process reset.");
+
+      if (resetError) {
+        setError(formatResetError(resetError.message));
         return;
       }
-      setMessage(data.message);
-      if (data.devResetCode) {
-        setDevCode(data.devResetCode);
-        setCode(data.devResetCode);
-      }
-      setStep("reset");
+
+      setCooldown(30);
+      setMessage(
+        `If an account exists for ${normalizedEmail}, a password-reset link has been sent. Open the link in your email to set a new password.`
+      );
+      setStep("sent");
+    } catch {
+      setError("Network error while contacting authentication service. Please try again.");
     } finally {
       setLoading(false);
     }
   }
 
-  async function handleReset(e: React.FormEvent) {
+  async function handleRequest(e: React.FormEvent) {
     e.preventDefault();
-    setError("");
-    setLoading(true);
-    try {
-      const res = await fetch("/api/auth/reset-password", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, code, newPassword }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "Invalid reset code.");
-        return;
-      }
-      setMessage(data.message);
-      setStep("done");
-    } finally {
-      setLoading(false);
-    }
+    await sendResetEmail();
   }
 
   return (
@@ -69,7 +95,10 @@ export default function ForgotPasswordPage() {
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white">
             <Wallet className="h-4 w-4" />
           </div>
-          <span className="text-lg font-bold text-slate-900">CashDoctor Password Reset</span>
+          <div>
+            <span className="text-lg font-bold text-slate-900">CashDoctor Password Reset</span>
+            <p className="text-xs text-slate-500">Recover access to your account</p>
+          </div>
         </div>
 
         {error && (
@@ -77,17 +106,13 @@ export default function ForgotPasswordPage() {
             {error}
           </div>
         )}
-        {message && (
-          <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-            {message}
-            {devCode && (
-              <p className="mt-1 font-mono font-bold">Verification Code: {devCode}</p>
-            )}
-          </div>
-        )}
 
-        {step === "request" && (
+        {step === "request" ? (
           <form onSubmit={handleRequest} className="mt-6 space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Enter your registered email address and we&apos;ll send you a secure password-reset
+              link.
+            </p>
             <div>
               <label className="block text-sm font-medium text-slate-700">Registered Email</label>
               <div className="relative mt-1.5">
@@ -98,66 +123,57 @@ export default function ForgotPasswordPage() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
-                  className="w-full rounded-xl border border-slate-300 py-2.5 pl-10 pr-4 text-sm focus:border-blue-600 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
               </div>
             </div>
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+              className="w-full rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 transition-colors disabled:opacity-60"
             >
-              {loading ? "Generating reset code..." : "Send Reset Code"}
+              {loading ? "Sending reset link..." : "Send Reset Link"}
             </button>
           </form>
-        )}
-
-        {step === "reset" && (
-          <form onSubmit={handleReset} className="mt-6 space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700">Reset Code</label>
-              <div className="relative mt-1.5">
-                <KeyRound className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
-                <input
-                  type="text"
-                  required
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 py-2.5 pl-10 pr-4 font-mono text-sm uppercase focus:border-blue-600 focus:outline-none"
-                />
+        ) : (
+          <div className="mt-6 space-y-4">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+              <div className="flex items-start gap-2.5">
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                <div>
+                  <p className="font-semibold">Check your email inbox</p>
+                  <p className="mt-1 text-xs leading-relaxed text-emerald-800">{message}</p>
+                </div>
               </div>
             </div>
-            <div>
-              <label className="block text-sm font-medium text-slate-700">
-                New Password (min 6 characters)
-              </label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-            >
-              {loading ? "Updating password..." : "Update Password"}
-            </button>
-          </form>
-        )}
 
-        {step === "done" && (
-          <div className="mt-6">
-            <Link
-              href="/login"
-              className="block w-full rounded-xl bg-blue-600 py-2.5 text-center text-sm font-semibold text-white hover:bg-blue-700"
-            >
-              Return to Sign In
-            </Link>
+            <p className="text-xs text-slate-500">
+              Didn&apos;t see it? Check your spam/promotions folder or request another email below.
+            </p>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setStep("request");
+                  setError("");
+                  setMessage("");
+                }}
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+              >
+                Use a different email
+              </button>
+
+              <button
+                type="button"
+                disabled={cooldown > 0 || loading}
+                onClick={sendResetEmail}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-blue-600 hover:bg-slate-50 disabled:text-slate-400"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {cooldown > 0 ? `Resend in ${cooldown}s` : "Resend Reset Link"}
+              </button>
+            </div>
           </div>
         )}
 

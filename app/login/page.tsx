@@ -1,14 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { ArrowRight, Lock, Mail, Sparkles, Wallet } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowRight, CheckCircle2, Lock, Mail, Sparkles, Wallet } from "lucide-react";
+import { createClient } from "@/db/utils/supabase/client";
 import { OCCUPATION_CONFIGS } from "@/lib/occupations";
 import type { OccupationId } from "@/lib/types";
 
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const resetSuccess = searchParams.get("reset") === "success";
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -19,15 +23,47 @@ export default function LoginPage() {
     e.preventDefault();
     setError("");
     setLoading(true);
+
+    const normalizedEmail = email.trim().toLowerCase();
+
     try {
+      // 1. Try Supabase Auth sign-in first (supports Supabase signups & Supabase password resets)
+      if (
+        process.env.NEXT_PUBLIC_SUPABASE_URL &&
+        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+      ) {
+        const supabase = createClient();
+        const { data: supaData, error: supaErr } = await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
+          password,
+        });
+
+        if (!supaErr && supaData.session) {
+          const syncRes = await fetch("/api/auth/sync-user", { method: "POST" });
+          if (!syncRes.ok) {
+            const syncErr = await syncRes.json().catch(() => ({}));
+            setError(syncErr.error || "Unable to load your CashDoctor profile.");
+            return;
+          }
+          router.push("/dashboard");
+          return;
+        }
+
+        if (supaErr && supaErr.message.toLowerCase().includes("email not confirmed")) {
+          setError("Please verify your email address using the 6-digit OTP before signing in.");
+          return;
+        }
+      }
+
+      // 2. Fallback to existing custom password login for legacy non-Supabase accounts
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: normalizedEmail, password }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || "Login failed.");
+        setError(data.error || "Invalid email or password.");
         return;
       }
       router.push("/dashboard");
@@ -77,6 +113,13 @@ export default function LoginPage() {
 
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-lg space-y-6">
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+          {resetSuccess && !error && (
+            <div className="mb-5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              Your password has been reset successfully. Please sign in with your new password.
+            </div>
+          )}
+
           {error && (
             <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
               {error}
@@ -159,5 +202,13 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-slate-50" />}>
+      <LoginForm />
+    </Suspense>
   );
 }
