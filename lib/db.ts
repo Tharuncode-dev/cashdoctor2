@@ -250,9 +250,18 @@ function createSqliteAdapter(): DbAdapter {
 }
 
 function createPostgresAdapter(connectionString: string): DbAdapter {
+  const needsSsl =
+    process.env.DATABASE_SSL === "true" ||
+    (process.env.DATABASE_SSL !== "false" &&
+      (connectionString.includes("supabase.co") ||
+        connectionString.includes("supabase.com") ||
+        connectionString.includes("sslmode=require")));
+
   const pool = new Pool({
     connectionString,
-    ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined,
+    ssl: needsSsl ? { rejectUnauthorized: false } : undefined,
+    max: 5,
+    connectionTimeoutMillis: 10000,
   });
 
   return {
@@ -276,7 +285,9 @@ function createPostgresAdapter(connectionString: string): DbAdapter {
 
 function getRawAdapter(): DbAdapter {
   if (cachedAdapter) return cachedAdapter;
-  const pgUrl = process.env.DATABASE_URL?.trim();
+  const pgUrl = (process.env.DATABASE_URL || "")
+    .trim()
+    .replace(/^["']|["']$/g, "");
   if (pgUrl) {
     cachedAdapter = createPostgresAdapter(pgUrl);
   } else {
@@ -289,6 +300,34 @@ export async function getDb(): Promise<DbAdapter> {
   const adapter = getRawAdapter();
   if (!initPromise) {
     initPromise = (async () => {
+      if (adapter.mode === "postgres") {
+        // Fast path: check if tables, columns, and occupations are already provisioned
+        const check = await adapter.queryOne<{
+          has_users: string | null;
+          has_occ_rec: string | null;
+          has_auth_col: number;
+          pw_nullable: string | null;
+          occ_cnt: number;
+        }>(
+          `SELECT
+             to_regclass('public.users')::text AS has_users,
+             to_regclass('public.occupation_records')::text AS has_occ_rec,
+             (SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'auth_user_id') AS has_auth_col,
+             (SELECT is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'password_hash') AS pw_nullable,
+             CASE WHEN to_regclass('public.occupations') IS NOT NULL THEN (SELECT COUNT(*)::int FROM occupations) ELSE 0 END AS occ_cnt`
+        );
+
+        if (
+          check?.has_users &&
+          check?.has_occ_rec &&
+          Number(check.has_auth_col) > 0 &&
+          check.pw_nullable === "YES" &&
+          Number(check.occ_cnt) >= Object.keys(OCCUPATION_CONFIGS).length
+        ) {
+          return;
+        }
+      }
+
       for (const stmt of SCHEMA_STATEMENTS) {
         await adapter.execScript(stmt);
       }
@@ -317,7 +356,7 @@ export async function getDb(): Promise<DbAdapter> {
         );
         if (!existing) {
           await adapter.execute(
-            "INSERT INTO occupations (id, label, description, default_features_json) VALUES (?, ?, ?, ?)",
+            "INSERT INTO occupations (id, label, description, default_features_json) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
             [cfg.id, cfg.label, cfg.description, JSON.stringify(cfg.navItems)]
           );
         }

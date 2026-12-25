@@ -56,7 +56,8 @@ export async function seedUserDefaults(
     await db.execute(
       `INSERT INTO user_profiles
        (user_id, currency, theme, monthly_income_target, daily_spend_limit, monthly_budget_limit, tax_reserve_percent, kids_pin, parent_user_id, parent_approval_threshold, avatar_color, phone, updated_at)
-       VALUES (?, ?, 'light', ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)`,
+       VALUES (?, ?, 'light', ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)
+       ON CONFLICT (user_id) DO NOTHING`,
       [
         userId,
         currency,

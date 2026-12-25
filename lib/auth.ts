@@ -85,18 +85,21 @@ export async function resolveOrProvisionSupabaseUser(
 
   // 2. Check by email to preserve and link any existing CashDoctor user record
   const byEmail = await db.queryOne<User>(
-    "SELECT id, auth_user_id, email, name, occupation, is_demo, created_at FROM users WHERE LOWER(email) = LOWER(?)",
+    "SELECT id, auth_user_id, email, name, occupation, is_demo, created_at FROM users WHERE TRIM(LOWER(email)) = LOWER(?)",
     [email]
   );
   if (byEmail) {
-    await db.execute("UPDATE users SET auth_user_id = ? WHERE id = ?", [
-      supabaseUser.id,
-      byEmail.id,
-    ]);
+    if (byEmail.auth_user_id !== supabaseUser.id) {
+      await db.execute("UPDATE users SET auth_user_id = ? WHERE id = ?", [
+        supabaseUser.id,
+        byEmail.id,
+      ]);
+    }
+    await seedUserDefaults(byEmail.id, byEmail.occupation, byEmail.name);
     return { ...byEmail, auth_user_id: supabaseUser.id, is_demo: Number(byEmail.is_demo) };
   }
 
-  // 3. Provision a brand-new CashDoctor user record & defaults
+  // 3. Provision a brand-new CashDoctor user record & defaults (race-safe with ON CONFLICT DO NOTHING)
   const meta = (supabaseUser.user_metadata || {}) as Record<string, unknown>;
   const rawOcc = String(overrides?.occupation || meta.occupation || "salaried") as OccupationId;
   const occupation: OccupationId = OCCUPATION_CONFIGS[rawOcc] ? rawOcc : "salaried";
@@ -108,20 +111,32 @@ export async function resolveOrProvisionSupabaseUser(
 
   await db.execute(
     `INSERT INTO users (id, auth_user_id, email, password_hash, name, occupation, is_demo, created_at)
-     VALUES (?, ?, ?, '', ?, ?, 0, ?)`,
+     VALUES (?, ?, ?, '', ?, ?, 0, ?)
+     ON CONFLICT DO NOTHING`,
     [supabaseUser.id, supabaseUser.id, email, displayName, occupation, now]
   );
 
-  await seedUserDefaults(supabaseUser.id, occupation, displayName, currency);
+  const provisioned = await db.queryOne<User>(
+    "SELECT id, auth_user_id, email, name, occupation, is_demo, created_at FROM users WHERE auth_user_id = ? OR TRIM(LOWER(email)) = LOWER(?)",
+    [supabaseUser.id, email]
+  );
+  if (!provisioned) {
+    throw new Error("User record could not be loaded after provisioning.");
+  }
+
+  if (!provisioned.auth_user_id) {
+    await db.execute("UPDATE users SET auth_user_id = ? WHERE id = ?", [
+      supabaseUser.id,
+      provisioned.id,
+    ]);
+    provisioned.auth_user_id = supabaseUser.id;
+  }
+
+  await seedUserDefaults(provisioned.id, provisioned.occupation, provisioned.name, currency);
 
   return {
-    id: supabaseUser.id,
-    auth_user_id: supabaseUser.id,
-    email,
-    name: displayName,
-    occupation,
-    is_demo: 0,
-    created_at: now,
+    ...provisioned,
+    is_demo: Number(provisioned.is_demo),
   };
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -83,6 +83,7 @@ function RegisterForm() {
   const [infoMessage, setInfoMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const syncInFlightRef = useRef<Promise<void> | null>(null);
 
   const pwCheck = validateStrongPassword(password);
 
@@ -91,6 +92,33 @@ function RegisterForm() {
     const timer = window.setTimeout(() => setResendCooldown((c) => c - 1), 1000);
     return () => window.clearTimeout(timer);
   }, [resendCooldown]);
+
+  async function syncCashDoctorAccount(trimmedName: string) {
+    if (syncInFlightRef.current) {
+      return syncInFlightRef.current;
+    }
+    const run = (async () => {
+      const syncRes = await fetch("/api/auth/sync-user", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: trimmedName,
+          occupation,
+          currency,
+        }),
+      });
+      const syncData = await syncRes.json();
+      if (!syncRes.ok) {
+        throw new Error(syncData.error || "Failed to initialize CashDoctor workspace.");
+      }
+    })();
+    syncInFlightRef.current = run;
+    try {
+      await run;
+    } finally {
+      syncInFlightRef.current = null;
+    }
+  }
 
   // If user clicks confirmation link in another tab/browser while on OTP screen, auto-complete sign-in
   useEffect(() => {
@@ -102,15 +130,7 @@ function RegisterForm() {
       if ((event === "SIGNED_IN" || event === "USER_UPDATED") && session?.user) {
         void (async () => {
           try {
-            await fetch("/api/auth/sync-user", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                name: name.trim(),
-                occupation,
-                currency,
-              }),
-            });
+            await syncCashDoctorAccount(name.trim());
             router.push("/dashboard");
           } catch {
             // User can still sign in manually
@@ -119,23 +139,8 @@ function RegisterForm() {
       }
     });
     return () => subscription.unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, name, occupation, currency, router]);
-
-  async function syncCashDoctorAccount(trimmedName: string) {
-    const syncRes = await fetch("/api/auth/sync-user", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: trimmedName,
-        occupation,
-        currency,
-      }),
-    });
-    const syncData = await syncRes.json();
-    if (!syncRes.ok) {
-      throw new Error(syncData.error || "Failed to initialize CashDoctor workspace.");
-    }
-  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
