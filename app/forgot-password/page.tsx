@@ -38,7 +38,7 @@ export default function ForgotPasswordPage() {
     setMessage("");
 
     const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    if (!normalizedEmail || !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(normalizedEmail)) {
       setError("Please enter a valid registered email address.");
       return;
     }
@@ -59,6 +59,10 @@ export default function ForgotPasswordPage() {
         (typeof window !== "undefined" ? window.location.origin : "") ||
         process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
         "";
+      if (!origin) {
+        setError("Unable to determine site URL for password reset.");
+        return;
+      }
       const redirectTo = `${origin.replace(/\/$/, "")}/auth/callback?next=/reset-password`;
 
       const supabase = createClient();
@@ -167,7 +171,7 @@ export default function ForgotPasswordPage() {
               <button
                 type="button"
                 disabled={cooldown > 0 || loading}
-                onClick={sendResetEmail}
+                onClick={() => void sendResetEmail()}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-blue-600 hover:bg-slate-50 disabled:text-slate-400"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
