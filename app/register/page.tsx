@@ -22,6 +22,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { createClient } from "@/db/utils/supabase/client";
+import { getSupabaseEnv } from "@/db/utils/supabase/env";
 import { CURRENCIES, OCCUPATION_CONFIGS } from "@/lib/occupations";
 import { validateStrongPassword } from "@/lib/password";
 import type { OccupationId } from "@/lib/types";
@@ -101,6 +102,22 @@ function RegisterForm() {
 
     setLoading(true);
     try {
+      const envCfg = getSupabaseEnv();
+      if (!envCfg.url || !envCfg.publishableKey) {
+        setError(
+          "Supabase configuration is missing (NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)."
+        );
+        return;
+      }
+
+      console.info("[CashDoctor Auth Diagnostic] signUp request:", {
+        supabaseOrigin: envCfg.url,
+        hadExtraPath: envCfg.hadExtraPath,
+        strippedPath: envCfg.originalPath,
+        invalidDomainTypo: envCfg.invalidDomainTypo,
+        occupation,
+      });
+
       const supabase = createClient();
       const { data, error: signUpError } = await supabase.auth.signUp({
         email: normalizedEmail,
@@ -115,6 +132,11 @@ function RegisterForm() {
       });
 
       if (signUpError) {
+        console.error("[CashDoctor Auth Diagnostic] signUp error:", {
+          status: signUpError.status,
+          code: signUpError.code,
+          message: signUpError.message,
+        });
         setError(signUpError.message || "Registration failed.");
         return;
       }
@@ -156,6 +178,12 @@ function RegisterForm() {
 
     setLoading(true);
     try {
+      const envCfg = getSupabaseEnv();
+      console.info("[CashDoctor Auth Diagnostic] verifyOtp request:", {
+        supabaseOrigin: envCfg.url,
+        type: "signup",
+      });
+
       const supabase = createClient();
       const { data, error: verifyError } = await supabase.auth.verifyOtp({
         email: normalizedEmail,
@@ -164,6 +192,11 @@ function RegisterForm() {
       });
 
       if (verifyError || !data.session) {
+        console.error("[CashDoctor Auth Diagnostic] verifyOtp error:", {
+          status: verifyError?.status,
+          code: verifyError?.code,
+          message: verifyError?.message,
+        });
         setError(verifyError?.message || "Invalid or expired 6-digit OTP code.");
         return;
       }
@@ -184,6 +217,12 @@ function RegisterForm() {
     setLoading(true);
     try {
       const normalizedEmail = email.trim().toLowerCase();
+      const envCfg = getSupabaseEnv();
+      console.info("[CashDoctor Auth Diagnostic] resend OTP request:", {
+        supabaseOrigin: envCfg.url,
+        type: "signup",
+      });
+
       const supabase = createClient();
       const { error: resendError } = await supabase.auth.resend({
         type: "signup",
@@ -191,6 +230,11 @@ function RegisterForm() {
       });
 
       if (resendError) {
+        console.error("[CashDoctor Auth Diagnostic] resend OTP error:", {
+          status: resendError.status,
+          code: resendError.code,
+          message: resendError.message,
+        });
         setError(resendError.message || "Could not resend verification code.");
         return;
       }
@@ -471,7 +515,7 @@ function RegisterForm() {
               <button
                 type="button"
                 disabled={resendCooldown > 0 || loading}
-                onClick={handleResendOtp}
+                onClick={() => void handleResendOtp()}
                 className="inline-flex items-center gap-1.5 font-semibold text-blue-600 hover:text-blue-700 disabled:text-slate-400"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
